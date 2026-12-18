@@ -30,6 +30,9 @@ def _cargo_mutants_test_impl(ctx):
         "--jobs",
         str(ctx.attr.jobs),
     ])
+    
+    if ctx.attr.test_memory_limit_mb > 0:
+        embedded_args.extend(["--test-memory-limit-mb", str(ctx.attr.test_memory_limit_mb)])
 
     # Only when a suite needs it: passing it otherwise would rebuild the rlib
     # for every mutant, and a failure in that unused build would be reported as
@@ -166,6 +169,10 @@ adding one is visible at the call site.""",
             aspects = [_cargo_mutants_aspect],
             providers = [CargoMutantsInfo],
             doc = "The `rust_test` target to mutate.",
+        ),
+        "test_memory_limit_mb": attr.int(
+            default = 0,
+            doc = "Memory cap (ulimit -d) in MiB for each mutant's test run. A mutant that exceeds it counts as caught. 0 means no limit.",
         ),
         "timeout_multiplier": attr.int(
             default = 5,

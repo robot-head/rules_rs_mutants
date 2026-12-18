@@ -53,3 +53,11 @@ int_flag(
     build_setting_default = 5,
     visibility = ["//visibility:public"],
 )
+
+# Memory cap (ulimit -d) in MiB for each mutant's test run. A mutant that
+# exceeds it fails and counts as caught. 0 means no limit.
+int_flag(
+    name = "test_memory_limit_mb",
+    build_setting_default = 0,
+    visibility = ["//visibility:public"],
+)

@@ -143,6 +143,8 @@ struct Manifest {
     test_env: Vec<(String, String)>,
     timeout_multiplier: u32,
     jobs: usize,
+    /// ulimit -d for each test run, in MiB. 0 means no limit.
+    test_memory_limit_mb: u64,
     library: Option<ReplayManifest>,
     integration: Vec<ReplayManifest>,
     /// Where to write every tested mutant's outcome as JSON.
@@ -182,6 +184,7 @@ fn parse_manifest() -> Result<Manifest, String> {
     let mut test_env = Vec::new();
     let mut timeout_multiplier = 5;
     let mut jobs = 1;
+    let mut test_memory_limit_mb = 0;
     let mut library = None;
     let mut integration = Vec::new();
     let mut report = None;
@@ -234,6 +237,11 @@ fn parse_manifest() -> Result<Manifest, String> {
                     .parse()
                     .map_err(|err| format!("bad --jobs {value}: {err}"))?
             }
+            "--test-memory-limit-mb" => {
+                test_memory_limit_mb = value
+                    .parse()
+                    .map_err(|err| format!("bad --test-memory-limit-mb {value}: {err}"))?
+            }
             // One file listing the replay manifests, rather than a flag pair
             // per suite: the launcher stub embeds at most ten arguments.
             "--extras" => {
@@ -270,6 +278,7 @@ fn parse_manifest() -> Result<Manifest, String> {
         test_env,
         timeout_multiplier: timeout_multiplier.max(1),
         jobs: jobs.max(1),
+        test_memory_limit_mb,
         library,
         integration,
         report,
@@ -421,6 +430,21 @@ fn wait_with_timeout(mut child: Child, timeout: Duration) -> Result<Option<i32>,
     }
 }
 
+/// The command that runs a test binary, under `ulimit -d` when `limit_mb` is
+/// set. A runaway mutant then fails its own allocation and counts as caught,
+/// instead of growing until the OOM killer takes the machine down.
+fn test_command(binary: &Path, limit_mb: u64) -> Command {
+    if limit_mb == 0 {
+        return Command::new(binary);
+    }
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(format!("ulimit -d {} || exit 125; exec \"$0\" \"$@\"", limit_mb * 1024))
+        .arg(binary);
+    command
+}
+
 struct Replay {
     /// False for the library stage: it produces an rlib for the integration
     /// binaries to link, and there is nothing to execute.
@@ -432,6 +456,8 @@ struct Replay {
     test_args: Vec<String>,
     test_env: Vec<(String, String)>,
     test_working_dir: PathBuf,
+    /// ulimit -d for the test run, in MiB. 0 means no limit.
+    memory_limit_mb: u64,
 }
 
 impl Replay {
@@ -453,7 +479,7 @@ impl Replay {
     }
 
     fn run_tests(&self, timeout: Duration, verbose: bool) -> Result<Option<i32>, String> {
-        let mut command = Command::new(&self.binary);
+        let mut command = test_command(&self.binary, self.memory_limit_mb);
         command
             .args(&self.test_args)
             .envs(self.test_env.iter().map(|(key, value)| (key, value)))
@@ -643,6 +669,7 @@ fn prepare(
         binary,
         test_args: manifest.test_args.clone(),
         test_working_dir: test_working_dir.to_path_buf(),
+        memory_limit_mb: manifest.test_memory_limit_mb,
     })
 }
 
@@ -742,6 +769,7 @@ fn prepare_replay(
         binary: output,
         test_args: replay.test_args.clone(),
         test_working_dir: test_working_dir.to_path_buf(),
+        memory_limit_mb: 0,
     })
 }
 
@@ -1287,5 +1315,51 @@ mod tests {
                  "description": "replace triple -> i32 with 0", "outcome": "missed"},
             ]})
         );
+    }
+
+        const RUNAWAY_ENV: &str = "RUNNER_TEST_RUNAWAY_ALLOC";
+
+    /// Does nothing in a normal run. With `RUNAWAY_ENV` set, it allocates like
+    /// a mutant stuck in a loop, for `a_runaway_dies_under_the_memory_limit`.
+    #[test]
+    fn allocate_forever_when_asked() {
+        if std::env::var_os(RUNAWAY_ENV).is_none() {
+            return;
+        }
+        // Stop at 2 GiB, so a broken cap shows up as a timeout instead of
+        // taking the machine down.
+        let mut hold = Vec::new();
+        while hold.len() < 32 {
+            hold.push(vec![1u8; 64 << 20]);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(600));
+    }
+
+    #[test]
+    fn a_runaway_dies_under_the_memory_limit() {
+        let child = super::test_command(&std::env::current_exe().unwrap(), 512)
+            .args(["--exact", "tests::allocate_forever_when_asked"])
+            .env(RUNAWAY_ENV, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // Some(1) is the abort from the failed allocation (a signal has no exit
+        // code). None would mean it was still running when the timeout hit.
+        assert_eq!(
+            super::wait_with_timeout(child, std::time::Duration::from_secs(20)),
+            Ok(Some(1))
+        );
+    }
+
+    #[test]
+    fn test_command_wraps_only_when_limited() {
+        let binary = std::path::Path::new("/bin/true");
+        assert_eq!(super::test_command(binary, 0).get_program(), binary.as_os_str());
+        let capped = super::test_command(binary, 512);
+        assert_eq!(capped.get_program(), std::ffi::OsStr::new("/bin/sh"));
+        let args: Vec<_> = capped.get_args().collect();
+        assert!(args[1].to_str().unwrap().starts_with("ulimit -d 524288 "));
+        assert_eq!(args[2], binary.as_os_str());
     }
 }

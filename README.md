@@ -169,6 +169,7 @@ one is visible where it is added.
 | `test` | — | the `rust_test` target to mutate |
 | `jobs` | `1` | mutants built and tested concurrently within one shard |
 | `timeout_multiplier` | `5` | mutant test timeout, as a multiple of the unmutated run |
+| `test_memory_limit_mb` | `0` | memory cap (ulimit -d) in MiB for each mutant's test run; a mutant that exceeds it counts as caught. 0 means no limit |
 | `env`, `data` | — | as on `rust_test` |
 
 ## Example

@@ -346,6 +346,7 @@ def _report(ctx, target, crate, manifest, inputs):
     args.add("--workspace", ctx.workspace_name)
     args.add("--jobs", str(jobs))
     args.add("--timeout-multiplier", str(ctx.attr._timeout_multiplier[BuildSettingInfo].value))
+    args.add("--test-memory-limit-mb", str(ctx.attr._test_memory_limit_mb[BuildSettingInfo].value))
     run_env = target_run_env(ctx)
     args.add_all(
         ["{}={}".format(key, run_env[key]) for key in sorted(run_env)],
@@ -389,6 +390,7 @@ cargo_mutants_aspect = aspect(
         "_changed_lines_spec": attr.label(default = Label("//mutants:changed_lines_spec")),
         "_jobs": attr.label(default = Label("//mutants:jobs")),
         "_timeout_multiplier": attr.label(default = Label("//mutants:timeout_multiplier")),
+        "_test_memory_limit_mb": attr.label(default = Label("//mutants:test_memory_limit_mb")),
         "_runner": attr.label(
             default = Label("//mutants/private:cargo_mutants_runner"),
             executable = True,
